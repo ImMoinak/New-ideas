@@ -1,20 +1,107 @@
-<a href="https://cookbook.openai.com" target="_blank">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="/images/openai-cookbook-white.png" style="max-width: 100%; width: 400px; margin-bottom: 20px">
-    <img alt="OpenAI Cookbook Logo" src="/images/openai-cookbook.png" width="400px">
-  </picture>
-</a>
+# RetailNext: AI-Powered Fashion Shopping Assistant
 
-<h3></h3>
- 
-> ✨ Navigate at [cookbook.openai.com](https://cookbook.openai.com)
+An end-to-end multimodal retail intelligence platform built using **OpenAI GPT-4o**, **GPT-4o Mini**, **Embeddings**, and **Retrieval-Augmented Generation (RAG)** for personalized fashion discovery and outfit recommendations.
 
-Example code and guides for accomplishing common tasks with the [OpenAI API](https://platform.openai.com/docs/introduction). To run these examples, you'll need an OpenAI account and associated API key ([create a free account here](https://platform.openai.com/signup)). Set an environment variable called `OPENAI_API_KEY` with your API key. Alternatively, in most IDEs such as Visual Studio Code, you can create an `.env` file at the root of your repo containing `OPENAI_API_KEY=<your API key>`, which will be picked up by the notebooks.
+This project extends the OpenAI Clothing Matchmaker Cookbook by introducing a modular application architecture, conversational shopping, and complete outfit generation.
 
-Most code examples are written in Python, though the concepts can be applied in any language.
+---
 
-For other useful tools, guides and courses, check out these [related resources from around the web](https://cookbook.openai.com/related_resources).
+## Features
 
-## License
+* 👕 Image-based fashion recommendations using GPT-4o Vision
+* 💬 Conversational shopping assistant powered by GPT-4o Mini
+* 🔍 Semantic product retrieval using OpenAI Embeddings
+* 🧠 Retrieval-Augmented Generation (RAG) over a fashion catalog
+* 👔 Complete outfit generation (bottomwear, footwear, outerwear, accessories)
+* 🎨 Color-aware and usage-aware outfit curation
+* 📱 Streamlit-based shopping experience
 
-MIT License
+---
+
+## Architecture
+
+```
+                Customer
+
+          Image          Text
+             │             │
+             ▼             ▼
+      GPT-4o Vision   GPT-4o Mini
+             │             │
+             └──────┬──────┘
+                    ▼
+        Structured Shopping Intent
+                    ▼
+         Catalog Filtering Layer
+                    ▼
+       OpenAI Embedding Generation
+                    ▼
+      Vector Similarity Retrieval
+                    ▼
+        Recommendation Engine
+                    ▼
+          Outfit Builder
+                    ▼
+             Streamlit UI
+```
+
+---
+
+## Project Structure
+
+```
+utils/
+│
+├── recommendation_app.py
+├── recommendation_engine.py
+├── embedding_utils.py
+├── image_analyzer.py
+├── shopping_intent.py
+├── config.py
+└── __init__.py
+
+runs/
+└── run_recommendation.ipynb
+
+examples/
+└── data/
+```
+
+---
+
+## Technologies
+
+* OpenAI GPT-4o Vision
+* OpenAI GPT-4o Mini
+* OpenAI Embeddings
+* Retrieval-Augmented Generation (RAG)
+* Streamlit
+* Python
+
+---
+
+## Running the Project
+
+1. Clone the repository.
+
+2. Install dependencies.
+
+3. Create a `.env` file:
+
+```text
+OPENAI_API_KEY=your_api_key
+```
+
+4. Launch the application.
+
+---
+
+## Acknowledgements
+
+This project is inspired by the OpenAI Clothing Matchmaker Cookbook and extends it with:
+
+* Modular application architecture
+* Conversational shopping assistant
+* Complete outfit generation
+* Enhanced recommendation workflows
+* Streamlit-based customer experience
