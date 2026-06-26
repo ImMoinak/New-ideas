@@ -3,8 +3,8 @@
 Provides utilities for image analysis, embedding generation, and product recommendations
 using GPT-4o Mini and OpenAi embeddings.
 """
-from .recommendation_engine import RecommendationEngine
-from .embedding_utils import (
+from recommendation_engine import RecommendationEngine
+from embedding_utils import (
     get_embeddings,
     cosine_similarity_manual,
     find_similar_items,

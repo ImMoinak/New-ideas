@@ -11,6 +11,16 @@ from PIL import Image as PILImage
 
 from config import validate_data_files, load_image_path, load_styles_df
 from embedding_utils import find_matching_items_with_rag
+from recommendation_engine import RecommendationEngine
+from shopping_intent import (
+    extract_shopping_intent,
+    build_search_descriptions
+)
+
+import tempfile
+import os
+
+
 
 #----------------------------------------------------------------
 #Logging Setup
@@ -25,21 +35,168 @@ logger = logging.getLogger(__name__)
 #Page Configuration
 #----------------------------------------------------------------
 st.set_page_config(
-    page_title= "👕 Clothing Recommendation Bot",
-    layout="centered",
-    initial_sidebar_state="expanded")
+    page_title="RetailNext Fashion Assistant",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
 st.markdown("""
 <style>
-div.stButton > button {
-    width: 100%;
-    border-radius: 12px;
-    padding: 0.75rem 1rem;
-    font-weight: 600;
-    trasition: all 0.15s;
+
+/* --------------------------------------------------
+   Global Theme
+-------------------------------------------------- */
+
+.stApp {
+    background-color: #060B14;
+    color: white;
 }
-</style>            
-""", unsafe_allow_html= True)
+
+/* Main content width */
+.block-container {
+    max-width: 1400px;
+    padding-top: 1rem;
+}
+
+/* Sidebar */
+[data-testid="stSidebar"] {
+    background-color: #0D1523;
+    border-right: 1px solid rgba(255,255,255,0.08);
+}
+
+/* Buttons */
+div.stButton > button {
+
+    width: 100%;
+    border-radius: 14px;
+    padding: 0.55rem 0.9rem;
+
+    font-weight: 600;
+    color: white;
+
+    border: none;
+
+    background: linear-gradient(
+        135deg,
+        #2563EB 0%,
+        #FF7A3D 100%
+    );
+
+    transition: all 0.25s ease;
+}
+
+div.stButton > button:hover {
+
+    transform: translateY(-1px);
+
+    background: linear-gradient(
+        135deg,
+        #3B82F6 0%,
+        #FF9654 100%
+    );
+
+    box-shadow:
+        0 4px 12px rgba(37,99,235,0.25),
+        0 4px 12px rgba(255,122,61,0.25);
+}
+
+/* Text input */
+div[data-baseweb="input"] input {
+    border-radius: 12px !important;
+}
+
+/* Upload area */
+[data-testid="stFileUploader"] {
+    border: 1px dashed rgba(255,255,255,0.15);
+    border-radius: 16px;
+    padding: 1rem;
+    background: #111827;
+}
+
+/* Cards */
+[data-testid="stVerticalBlockBorderWrapper"] {
+    background: #111827;
+    border-radius: 16px;
+}
+
+/* Remove Streamlit top spacing */
+header[data-testid="stHeader"] {
+    background: transparent;
+}
+
+/* Better typography */
+h1, h2, h3 {
+    color: white;
+}
+
+p {
+    color: #C5C5C5;
+}
+
+</style>
+""", unsafe_allow_html=True)
+
+#----------------------------------------------------------------
+#Hero Section
+#----------------------------------------------------------------
+
+LOGO_PATH = Path(__file__).parent / "retailnext_logo.png"
+
+col1, col2, col3 = st.columns([1, 2, 1])
+
+with col2:
+    st.image(
+        str(LOGO_PATH),
+        width=450
+    )
+
+st.markdown(
+    """
+    <h1 style='text-align:center; margin-bottom:0;'>
+        RetailNext Fashion Assistant
+    </h1>
+
+    <p style='text-align:center; color:#A3A3A3; font-size:18px;'>
+        Tell us your style, occasion, or outfit needs, and let AI find the perfect match
+    </p>
+    """,
+    unsafe_allow_html=True
+)
+
+st.markdown(
+    """
+    <hr style="
+        border: none;
+        height: 1px;
+        background: rgba(255,255,255,0.08);
+        margin-top: 20px;
+        margin-bottom: 25px;
+    ">
+    """,
+    unsafe_allow_html=True
+)
+
+#----------------------------------------------------------------
+# Search Bar
+#----------------------------------------------------------------
+
+chat_col1, chat_col2 = st.columns([5,1])
+
+with chat_col1:
+    user_input = st.text_input(
+        "",
+        placeholder="Describe what you're looking for...",
+        label_visibility="collapsed",
+        key="chat_prompt_input"
+    )
+
+with chat_col2:
+    send_clicked = st.button(
+        "Search",
+        use_container_width=True,
+        type="primary"
+    )
+
 
 #----------------------------------------------------------------
 #Session State Initialization
@@ -50,6 +207,8 @@ def init_session_state():
         'messages':[],
         'current_article': None,
         'current_recs': None,
+        'current_analysis': None,
+        'current_outfit': None,
         'journey': None,
         'similarity_threshold': 0.6,
         'reco_k': 6,
@@ -67,6 +226,7 @@ init_session_state()
 #----------------------------------------------------------------
 @st.cache_resource
 def load_data():
+    
     """Load styles dataframe with embeddings."""
     try:
         validate_data_files()
@@ -74,6 +234,15 @@ def load_data():
         return df
     except Exception as e:
         st.error(f"Failed to load data: {e}")
+        return None
+
+@st.cache_resource
+def load_engine():
+    """Load recommendation engine."""
+    try:
+        return RecommendationEngine()
+    except Exception as e:
+        st.error(f"Failed to initialize recommendation engine: {e}")
         return None
 
 #----------------------------------------------------------------
@@ -102,6 +271,16 @@ def parse_article_id(prompt:str, df:pd.DataFrame):
             article_id = candidate
     
     return article_id
+
+def is_conversational_query(prompt: str, df: pd.DataFrame):
+    """
+    Returns True when the user is asking in natural language
+    and not referencing a catalog article ID.
+    """
+
+    article_id = parse_article_id(prompt, df)
+
+    return article_id is None
 
 def build_item_descriptions(article: pd.Series, prompt:str):
     """Build notebook-style item descriptions for retrival."""
@@ -225,6 +404,148 @@ def recommed_similar(article: pd.Series,df: pd.DataFrame, prompt: str, k:int = 6
         logger.error(f"Error in recommendation: {e}")
         return []
 
+def build_outfit_candidates(article: pd.Series,
+                            df: pd.DataFrame):
+
+    """
+    Build outfit recommendations around a product.
+    """
+
+    try:
+
+        gender = article.get("gender", "")
+
+        outfit = {}
+        working_df = df.copy()
+
+        # Keep same gender / unisex items
+        if gender:
+            working_df = working_df[
+                working_df["gender"].isin(
+                    [gender, "Unisex"]
+                )
+            ]
+        # Exclude same item
+        working_df = working_df[
+            working_df["id"].astype(str) != str(article["id"])
+        ]
+
+        outfit_groups = {
+
+        "bottomwear": [
+            "Jeans",
+            "Shorts",
+            "Trousers",
+            "Track Pants",
+            "Leggings",
+            "Capris",
+            "Patiala",
+            "Churidar",
+            "Rain Trousers"
+        ],
+
+        "outerwear": [
+            "Jackets",
+            "Sweatshirts",
+            "Sweaters"
+        ],
+
+        "footwear": [
+            "Casual Shoes",
+            "Sports Shoes",
+            "Formal Shoes",
+            "Heels",
+            "Sandals",
+            "Flats",
+            "Flip Flops"
+        ],
+
+        "accessories": [
+            "Ties"
+        ]
+    }
+
+        anchor_usage = article.get("usage", "")
+        anchor_season = article.get("season", "")
+        anchor_colour = article.get("baseColour", "")
+        
+        colour_map = {
+            "Grey Melange": ["Grey Melange", "Grey", "Black", "White"],
+            "Grey": ["Grey", "Black", "White"],
+            "Black": ["Black", "Grey", "White"],
+            "White": ["White", "Black", "Grey", "Blue"],
+            "Blue": ["Blue", "Navy Blue", "White", "Grey"],
+            "Navy Blue": ["Navy Blue", "Blue", "White", "Grey"]
+        }
+
+        for section, categories in outfit_groups.items():
+
+            candidates = working_df[
+                working_df["articleType"].isin(categories)
+        ].copy()
+
+        # Prefer same usage
+            if (
+                anchor_usage
+                and "usage" in candidates.columns
+            ):
+                usage_matches = candidates[
+                    candidates["usage"] == anchor_usage
+                ]
+
+                if not usage_matches.empty:
+                    candidates = usage_matches
+            
+            # Prefer same season
+            if (
+                anchor_season
+                and "season" in candidates.columns
+            ):
+                season_matches = candidates[
+                    candidates["season"] == anchor_season
+                ]
+
+                if not season_matches.empty:
+                    candidates = season_matches
+
+            if (
+                anchor_colour
+                and "baseColour" in candidates.columns
+                and anchor_colour in colour_map
+            ):
+
+                colour_matches = candidates[
+                    candidates["baseColour"].isin(
+                        colour_map[anchor_colour]
+                    )
+                ]
+
+                if not colour_matches.empty:
+                    candidates = colour_matches
+
+
+            
+            
+            if candidates.empty:
+                outfit[section] = []
+                continue
+
+            outfit[section] = (
+                candidates
+                .head(3)
+                .to_dict("records")
+            )
+
+        return outfit
+
+    except Exception as e:
+
+        logger.error(
+            f"Outfit builder failed: {e}"
+    )
+
+        return {}        
+
 def render_product_cards(items, items_per_row: int =3):
     """Render producr cards in a grid."""
     if not items:
@@ -255,7 +576,7 @@ def render_product_cards(items, items_per_row: int =3):
 
                     #Name (truncated)
                     if 'productDisplayName' in item:
-                        st.caption(str(item['productDisplayName'])[:40])
+                        st.caption(str(item['productDisplayName'])[:70])
                     
                     #pricing and rating
                     col1, col2 = st.columns(2)
@@ -286,8 +607,6 @@ def render_product_cards(items, items_per_row: int =3):
                         else:
                             st.caption(f"🟠 Fair match ({score:.0%})")
                     
-                    if 'match_reason' in item and item['match_reason']:
-                        st.caption(f"Why: {item['match_reason']}")
 
 def render_found_article(article: pd.Series):
     """Render the selected product with its image and csv fields."""
@@ -344,8 +663,24 @@ def render_found_article(article: pd.Series):
 #Sidebar
 #----------------------------------------------------------------
 with st.sidebar:
-    st.image("https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQetvV1iBIKuVJ5dMxTqZbqL9MNsbOde9Y1LnDo3JAXKQ&s=10", width= 120)
-    st.markdown("## 👕 Clothing Recommendation Bot")
+
+    left, center, right = st.columns([1, 2, 1])
+
+    with center:
+        st.image(
+            str(LOGO_PATH),
+            use_container_width=True
+        )
+
+    st.markdown(
+        """
+        <h2 style='text-align:center; margin-top:-8px;'>
+            RetailNext
+        </h2>
+        """,
+        unsafe_allow_html=True
+    )
+
     st.markdown("---")
 
     if st.button("🔄 New Conversation", use_container_width= True, type= "primary"):
@@ -376,53 +711,202 @@ with st.sidebar:
         )
 
         st.markdown("---")
-        st.caption("💡 **How to use:** Enter a product ID from the catalog")
-        st.caption("📊 **Example IDs:** Any ID from sample_styles_with_embeddings.csv")
+        st.caption("💡 **How to use:** Search using natural language or upload an image")
 
 #----------------------------------------------------------------
 #Main Title
 #----------------------------------------------------------------
-st.title("👕 Clothing Recommendation Bot")
-st.markdown("""
-**Example:** Try prompts like:
-            
-- Show Similar products for 49783
-- Find Cheaper alternatives for 10000
-- Recommend matching items for article 10000 with color options
-""")
 
-example_col1, example_col2, example_col3 = st.columns(3)
-example_prompts = [
-    "Show Similar products for 49783",
-    "Find Cheaper alternatives for 10000",
-    "Recommend matching items for article 10000 with color options"
+st.markdown(
+    """
+    <div style="
+        margin-top:25px;
+        margin-bottom:25px;
+        border-top:1px solid rgba(255,255,255,0.08);
+    ">
+    </div>
+    """,
+    unsafe_allow_html=True
+)
+
+st.markdown("""
+<div style='text-align:center; margin-top:20px; margin-bottom:10px;'>
+    <h3>Try These Searches</h3>
+</div>
+""", unsafe_allow_html=True)
+
+chip_cols = st.columns(5)
+
+popular_searches = [
+    "Client Meeting",
+    "Business Casual",
+    "Beach Vacation",
+    "Gym Outfit",
+    "Wedding Guest"
 ]
 
-for col, example_prompt in zip(
-    [example_col1, example_col2, example_col3],
-    example_prompts
-):
+for col, search in zip(chip_cols, popular_searches):
+
     with col:
+
         if st.button(
-            example_prompt,
-            key=f"example_prompt_{example_prompt}",
+            search,
+            key=f"chip_{search}",
             use_container_width=True
         ):
-            st.session_state.chat_prompt = example_prompt
-            st.session_state.chat_prompt_input = example_prompt
+            st.session_state.chat_prompt = search
+            st.session_state.chat_prompt_input = search
 
-#----------------------------------------------------------------
-#Load Data
-#----------------------------------------------------------------
+# Load Data
+
 styles_df = load_data()
+engine = load_engine()
+
 if styles_df is None or styles_df.empty:
     st.error("❌ Failed to load product database. Check configuration.")
     st.stop()
 
 st.session_state.styles_df = styles_df
 
+
 if "chat_prompt" not in st.session_state:
     st.session_state.chat_prompt = ""
+
+# ----------------------------------------------------------------
+# Image Upload Recommendation Mode
+# ----------------------------------------------------------------
+
+st.markdown("---")
+
+st.subheader("📸 Shop by Image")
+
+uploaded_file = st.file_uploader(
+    "Upload a photo and discover similar products from our catalog",
+    type=["jpg", "jpeg", "png"]
+)
+
+if uploaded_file is not None and engine is not None:
+
+    st.image(
+        uploaded_file,
+        caption="Uploaded Image",
+        use_container_width=True
+    )
+
+    if st.button(
+        "🛍️ Shop This Look",
+        key="analyze_uploaded_image",
+        use_container_width=True
+    ):
+
+        try:
+
+            with tempfile.NamedTemporaryFile(
+                delete=False,
+                suffix=".jpg"
+            ) as tmp_file:
+
+                tmp_file.write(uploaded_file.getvalue())
+                temp_image_path = tmp_file.name
+
+            with st.spinner("Analyzing outfit and finding recommendations..."):
+
+                results = engine.analyze_and_recommend(
+                    temp_image_path,
+                    max_results=st.session_state.reco_k,
+                    similarity_threshold=st.session_state.similarity_threshold
+                )
+
+            try:
+                if os.path.exists(temp_image_path):
+                    os.remove(temp_image_path)
+            except Exception:
+                pass
+            
+            analysis = results.get("analysis")
+            recommendations = results.get("recommendations", [])
+
+            detected_category = analysis.get("category", "")
+            detected_gender = analysis.get("gender", "")
+
+            st.session_state.current_analysis = analysis
+            st.session_state.current_recs = recommendations
+            st.session_state.current_article = None
+
+            if analysis:
+
+                st.markdown("### 🧠 GPT Analysis")
+
+                st.markdown(
+                    f"**Detected Category:** {analysis.get('category', 'Unknown')}"
+                )
+
+                st.markdown(
+                    f"**Detected Gender:** {analysis.get('gender', 'Unknown')}"
+                )
+
+                suggested_items = analysis.get("items", [])
+
+                if suggested_items:
+
+                    st.markdown(
+                        "**Suggested Complementary Items:**"
+                    )
+
+                    for item in suggested_items:
+                        st.markdown(f"- {item}")
+
+            if recommendations:
+
+                st.markdown("### 👔 Complete Outfit Recommendations")
+
+                seed_product = recommendations[0]
+
+                outfit = build_outfit_candidates(
+                    pd.Series(seed_product),
+                    styles_df
+                )
+
+
+                if outfit.get("bottomwear"):
+                    st.markdown("#### 👖 Bottomwear")
+                    render_product_cards(
+                        outfit["bottomwear"],
+                        items_per_row=3
+                    )
+
+                if outfit.get("footwear"):
+                    st.markdown("#### 👟 Footwear")
+                    render_product_cards(
+                        outfit["footwear"],
+                        items_per_row=3
+                    )
+                
+                if outfit.get("outerwear"):
+                    st.markdown("#### 🧥 Outerwear")
+                    render_product_cards(
+                        outfit["outerwear"],
+                        items_per_row=3
+                    )
+
+                if outfit.get("accessories"):
+                    st.markdown("#### ⌚ Accessories")
+                    render_product_cards(
+                        outfit["accessories"],
+                        items_per_row=3
+                    )
+
+            else:
+
+                st.warning(
+                    "No recommendations found. Try lowering the similarity threshold."
+                )
+
+        except Exception as e:
+
+            st.error(
+                f"Image analysis failed: {e}"
+            )
 
 #----------------------------------------------------------------
 #Display Chat History
@@ -449,11 +933,152 @@ def process_prompt(prompt:str):
         st.markdown(prompt)
     
     article_id = parse_article_id(prompt, styles_df)
-    if not article_id:
-        response = "I could not find a valid article ID in your prompt. Try something like: Show Similar products for 10000"
-        st.session_state.messages.append({"role":"assistant", "content": response})
+
+
+# --------------------------------------------------
+# Conversational Search Route
+# --------------------------------------------------
+
+    if is_conversational_query(prompt, styles_df):
+
+        intent = extract_shopping_intent(prompt)
+        search_descriptions = build_search_descriptions(intent)
+        filtered_df = styles_df.copy()
+
+# ----------------------------------
+# Formality / Usage
+# ----------------------------------
+
+        if intent.formality:
+            filtered_df = filtered_df[
+                filtered_df["usage"] == intent.formality
+            ]
+
+# ----------------------------------
+# Season
+# ----------------------------------
+
+        if intent.season:
+            filtered_df = filtered_df[
+                filtered_df["season"] == intent.season
+            ]
+
+# ----------------------------------
+# Colour
+# ----------------------------------
+
+        if intent.colour:
+            filtered_df = filtered_df[
+                filtered_df["baseColour"].fillna("").str.lower()
+                == intent.colour.lower()
+            ]
+
+# ----------------------------------
+# Gender
+# ----------------------------------
+
+        if intent.gender:
+            filtered_df = filtered_df[
+                filtered_df["gender"].fillna("").str.lower()
+                == intent.gender.lower()
+            ]
+
+# ----------------------------------
+# Category
+# ----------------------------------
+
+        if intent.category:
+            filtered_df = filtered_df[
+                filtered_df["articleType"].fillna("").str.lower()
+                == intent.category.lower()
+            ]
+# ----------------------------------
+# No matching products after filters
+# ----------------------------------
+
+        if filtered_df.empty:
+
+            with st.chat_message("assistant"):
+                st.warning(
+                    "No products matched the extracted filters."
+                )
+
+            return
+
+
+        #st.write("Search Descriptions:", search_descriptions)
+        #st.write("Filtered Products:", len(filtered_df))
+        
+        # ----------------------------------
+# RAG Search
+# ----------------------------------
+
+        rag_results = find_matching_items_with_rag(
+            filtered_df,
+            search_descriptions,
+            threshold=0.35,
+            top_k=10
+        )
+
+# ----------------------------------
+# Use RAG results if available
+# Otherwise fall back to filters
+# ----------------------------------
+
+        if len(rag_results) > 0:
+
+            products = [
+                item.to_dict()
+                for item in rag_results
+            ]
+
+            result_source = "Semantic Search"
+
+        else:
+
+            products = (
+                filtered_df
+                .head(st.session_state.reco_k)
+                .to_dict("records")
+            )
+
+            result_source = "Catalog Filters"
+
+# ----------------------------------
+# Display
+# ----------------------------------
+
         with st.chat_message("assistant"):
-            st.markdown(response)
+
+            #st.markdown(f"### Showing products matching: {intent.formality or 'general'}"
+            #)
+
+            st.success(
+                f"Found {len(products)} matching products"
+            )
+
+            #st.caption(
+                #f"Results via: {result_source}"
+            #)
+
+            render_product_cards(products)
+
+        return
+
+# --------------------------------------------------
+# Existing Article-ID Route
+# --------------------------------------------------
+
+    if not article_id:
+
+        response = (
+            "I could not find a valid article ID "
+            "in your prompt."
+        )
+
+        with st.chat_message("assistant"):
+             st.markdown(response)
+
         return
     
     article = get_article_by_id(article_id, styles_df)
@@ -496,17 +1121,6 @@ def process_prompt(prompt:str):
             st.session_state.messages.append({"role":"assistant", "content": no_recs_msg})
             st.markdown(no_recs_msg)
 
-chat_col1, chat_col2 = st.columns([5,1])
-with chat_col1:
-    user_input = st.text_input(
-        "Ask for recommendations",
-        placeholder= "Show Similar products for 10000",
-        label_visibility= "collapsed",
-        key = "chat_prompt_input",
-    )
-
-with chat_col2:
-    send_clicked = st.button("Send", use_container_width=True, type = "primary")
 
 if send_clicked:
     st.session_state.chat_prompt = user_input
@@ -519,6 +1133,43 @@ if st.session_state.current_recs and st.session_state.current_article is not Non
     st.markdown("---")
     st.markdown("### 📁 Filter and Refine")
 
+# ---------------------------------------------------
+# TEMPORARY OUTFIT BUILDER TEST
+# ---------------------------------------------------
+
+    if st.button(
+        "🪄 Curate My Perfect Outfit ",
+        use_container_width=True
+    ):
+
+        outfit = build_outfit_candidates(
+            st.session_state.current_article,
+            styles_df
+        )
+
+        st.markdown("## 👔 Complete Outfit")
+
+        if outfit.get("bottomwear"):
+            st.markdown("### 👖 Bottomwear")
+            render_product_cards(
+                outfit["bottomwear"],
+                items_per_row=3
+            )
+
+        if outfit.get("footwear"):
+            st.markdown("### 👟 Footwear")
+            render_product_cards(
+                outfit["footwear"],
+                items_per_row=3
+            )
+
+        if outfit.get("accessories"):
+            st.markdown("### 🕶️ Accessories")
+            render_product_cards(
+                outfit["accessories"],
+                items_per_row=3
+            )
+    
     col1, col2, col3, col4 = st.columns(4)
 
     with col1:
